@@ -147,7 +147,7 @@ var insertCmd = &cobra.Command{
 				fmt.Println("Invalid remind duration format:", err)
 			} else {
 				exePath, _ := os.Executable()
-				daemonCmd := exec.Command(exePath, "_daemon", "--remind", remindFlag, "--msg", content)
+				daemonCmd := exec.Command(exePath, "_daemon", "--remind", remindFlag, "--name", name)
 				daemonCmd.Start()
 			}
 		}
