@@ -1,5 +1,16 @@
 package notes
 
+import "strings"
+import "fmt"
+
+func validateName(name string) error {
+	if strings.Contains(name, "/") || strings.Contains(name, "\\") || name == ".." || name == "." {
+		return fmt.Errorf("invalid note name: cannot contain path separators")
+	}
+	return nil
+}
+package notes
+
 import (
 	"fmt"
 	"os"
@@ -28,6 +39,10 @@ func GetNotesDir() (string, error) {
 }
 
 func resolveNotePath(name string) (string, bool, error) {
+	if err := validateName(name); err != nil {
+		return "", false, err
+	}
+
 	dir, err := GetNotesDir()
 	if err != nil {
 		return "", false, err
@@ -66,6 +81,10 @@ func parseAndCheckTTL(path string, content string) (string, bool) {
 }
 
 func SaveNote(name string, content string, isSecret bool, ttl time.Duration) error {
+	if err := validateName(name); err != nil {
+		return err
+	}
+
 	dir, err := GetNotesDir()
 	if err != nil {
 		return err
