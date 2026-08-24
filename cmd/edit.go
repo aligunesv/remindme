@@ -39,7 +39,8 @@ var editCmd = &cobra.Command{
 			return
 		}
 
-		err = notes.SaveNote(name, updatedContent, isSecret, 0) // Note: editing currently removes TTL
+		remainingTTL, _ := notes.GetRemainingTTL(name)
+		err = notes.SaveNote(name, updatedContent, isSecret, remainingTTL)
 		if err != nil {
 			fmt.Println("Error:", err)
 			return

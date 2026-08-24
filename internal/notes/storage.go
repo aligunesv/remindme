@@ -1,16 +1,5 @@
 package notes
 
-import "strings"
-import "fmt"
-
-func validateName(name string) error {
-	if strings.Contains(name, "/") || strings.Contains(name, "\\") || name == ".." || name == "." {
-		return fmt.Errorf("invalid note name: cannot contain path separators")
-	}
-	return nil
-}
-package notes
-
 import (
 	"fmt"
 	"os"
@@ -36,6 +25,13 @@ func GetNotesDir() (string, error) {
 	}
 
 	return notesDir, nil
+}
+
+func validateName(name string) error {
+	if strings.Contains(name, "/") || strings.Contains(name, "\\") || name == ".." || name == "." {
+		return fmt.Errorf("invalid note name: cannot contain path separators")
+	}
+	return nil
 }
 
 func resolveNotePath(name string) (string, bool, error) {
@@ -312,4 +308,40 @@ func DeleteAllNotes() error {
 		}
 	}
 	return nil
+}
+
+func GetRemainingTTL(name string) (time.Duration, error) {
+	path, isSecret, err := resolveNotePath(name)
+	if err != nil {
+		return 0, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	var contentStr string
+	if isSecret {
+		dec, err := security.Decrypt(data)
+		if err != nil {
+			return 0, err
+		}
+		contentStr = string(dec)
+	} else {
+		contentStr = string(data)
+	}
+
+	lines := strings.Split(contentStr, "\n")
+	if len(lines) > 0 && strings.HasPrefix(lines[0], "<!-- expires: ") {
+		parts := strings.Split(lines[0], " ")
+		if len(parts) >= 3 {
+			expStr := strings.TrimSpace(strings.TrimSuffix(parts[2], "-->"))
+			if expTime, err := strconv.ParseInt(expStr, 10, 64); err == nil {
+				rem := time.Unix(expTime, 0).Sub(time.Now())
+				if rem > 0 {
+					return rem, nil
+				}
+			}
+		}
+	}
+	return 0, nil
 }
