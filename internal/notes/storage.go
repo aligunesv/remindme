@@ -1,6 +1,7 @@
 package notes
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,25 +58,6 @@ func resolveNotePath(name string) (string, bool, error) {
 	return mdPath, false, os.ErrNotExist // Default to mdPath for new notes
 }
 
-func parseAndCheckTTL(path string, content string) (string, bool) {
-	lines := strings.Split(content, "\n")
-	if len(lines) > 0 && strings.HasPrefix(lines[0], "<!-- expires: ") {
-		parts := strings.Split(lines[0], " ")
-		if len(parts) >= 3 {
-			expStr := strings.TrimSuffix(parts[2], "-->")
-			expStr = strings.TrimSpace(expStr)
-			if expTime, err := strconv.ParseInt(expStr, 10, 64); err == nil {
-				if time.Now().Unix() > expTime {
-					os.Remove(path)
-					return "", true
-				}
-			}
-		}
-		return strings.Join(lines[1:], "\n"), false
-	}
-	return content, false
-}
-
 func SaveNote(name string, content string, isSecret bool, ttl time.Duration) error {
 	if err := validateName(name); err != nil {
 		return err
@@ -98,22 +80,21 @@ func SaveNote(name string, content string, isSecret bool, ttl time.Duration) err
 		path = mdPath
 	}
 
-	finalContent := content
+	var ttlLine string
 	if ttl > 0 {
 		expires := time.Now().Add(ttl).Unix()
-		ttlLine := fmt.Sprintf("<!-- expires: %d -->\n", expires)
-		finalContent = ttlLine + content
+		ttlLine = fmt.Sprintf("<!-- expires: %d -->\n", expires)
 	}
 
 	var dataToWrite []byte
 	if isSecret {
-		enc, err := security.Encrypt([]byte(finalContent))
+		enc, err := security.Encrypt([]byte(content))
 		if err != nil {
 			return err
 		}
-		dataToWrite = enc
+		dataToWrite = append([]byte(ttlLine), enc...)
 	} else {
-		dataToWrite = []byte(finalContent)
+		dataToWrite = []byte(ttlLine + content)
 	}
 
 	return os.WriteFile(path, dataToWrite, 0644)
@@ -130,20 +111,31 @@ func ReadNote(name string) (string, error) {
 		return "", err
 	}
 
+	ttlLine, payload := extractTTLAndPayload(data)
+	if checkExpired(ttlLine) {
+		os.Remove(path)
+		return "", os.ErrNotExist
+	}
+
 	var contentStr string
 	if isSecret {
-		dec, err := security.Decrypt(data)
+		dec, err := security.Decrypt(payload)
 		if err != nil {
 			return "", err
 		}
 		contentStr = string(dec)
-	} else {
-		contentStr = string(data)
-	}
 
-	contentStr, expired := parseAndCheckTTL(path, contentStr)
-	if expired {
-		return "", os.ErrNotExist
+		// Backwards compatibility for old embedded TTL format
+		if strings.HasPrefix(contentStr, "<!-- expires: ") {
+			oldTTLLine, oldPayload := extractTTLAndPayload([]byte(contentStr))
+			if checkExpired(oldTTLLine) {
+				os.Remove(path)
+				return "", os.ErrNotExist
+			}
+			contentStr = string(oldPayload)
+		}
+	} else {
+		contentStr = string(payload)
 	}
 
 	return contentStr, nil
@@ -176,11 +168,8 @@ func ListNotes() ([]string, error) {
 
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 
-		_, err := ReadNote(name)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+		if isExpiredFast(filepath.Join(dir, entry.Name())) {
+			continue
 		}
 
 		if isSecret {
@@ -202,8 +191,8 @@ func NoteExists(name string) (bool, error) {
 		return false, err
 	}
 
-	_, readErr := ReadNote(name)
-	if readErr != nil && os.IsNotExist(readErr) {
+	path, _, _ := resolveNotePath(name)
+	if isExpiredFast(path) {
 		return false, nil
 	}
 
@@ -311,7 +300,7 @@ func DeleteAllNotes() error {
 }
 
 func GetRemainingTTL(name string) (time.Duration, error) {
-	path, isSecret, err := resolveNotePath(name)
+	path, _, err := resolveNotePath(name)
 	if err != nil {
 		return 0, err
 	}
@@ -319,20 +308,18 @@ func GetRemainingTTL(name string) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	var contentStr string
-	if isSecret {
-		dec, err := security.Decrypt(data)
-		if err != nil {
-			return 0, err
+	ttlLine, _ := extractTTLAndPayload(data)
+
+	// Backward compatibility
+	if ttlLine == "" {
+		content, _ := ReadNote(name)
+		if strings.HasPrefix(content, "<!-- expires: ") {
+			ttlLine, _ = extractTTLAndPayload([]byte(content))
 		}
-		contentStr = string(dec)
-	} else {
-		contentStr = string(data)
 	}
 
-	lines := strings.Split(contentStr, "\n")
-	if len(lines) > 0 && strings.HasPrefix(lines[0], "<!-- expires: ") {
-		parts := strings.Split(lines[0], " ")
+	if ttlLine != "" {
+		parts := strings.Split(ttlLine, " ")
 		if len(parts) >= 3 {
 			expStr := strings.TrimSpace(strings.TrimSuffix(parts[2], "-->"))
 			if expTime, err := strconv.ParseInt(expStr, 10, 64); err == nil {
@@ -344,4 +331,41 @@ func GetRemainingTTL(name string) (time.Duration, error) {
 		}
 	}
 	return 0, nil
+}
+
+func extractTTLAndPayload(data []byte) (string, []byte) {
+	if bytes.HasPrefix(data, []byte("<!-- expires: ")) {
+		idx := bytes.IndexByte(data, '\n')
+		if idx != -1 {
+			return string(data[:idx]), data[idx+1:]
+		}
+	}
+	return "", data
+}
+
+func checkExpired(ttlLine string) bool {
+	if ttlLine == "" {
+		return false
+	}
+	parts := strings.Split(ttlLine, " ")
+	if len(parts) >= 3 {
+		expStr := strings.TrimSpace(strings.TrimSuffix(parts[2], "-->"))
+		if expTime, err := strconv.ParseInt(expStr, 10, 64); err == nil {
+			return time.Now().Unix() > expTime
+		}
+	}
+	return false
+}
+
+func isExpiredFast(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	ttlLine, _ := extractTTLAndPayload(data)
+	if checkExpired(ttlLine) {
+		os.Remove(path)
+		return true
+	}
+	return false
 }
