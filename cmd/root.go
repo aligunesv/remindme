@@ -10,6 +10,7 @@ import (
 
 	"github.com/aligunesv/remindme/internal/editor"
 	"github.com/aligunesv/remindme/internal/notes"
+	"github.com/gen2brain/beeep"
 	"github.com/spf13/cobra"
 )
 
@@ -37,6 +38,20 @@ Examples:
   echo "deploy prod" | remindme insert -f todo
   remindme insert -s -t 1h secret_temp
   remindme insert -r 30m myreminder`,
+	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		// Check for past-due persistent reminders
+		due, _ := notes.PopDueReminders()
+		for _, r := range due {
+			content, err := notes.ReadNote(r.Name)
+			if err == nil {
+				snippet := content
+				if len(snippet) > 150 {
+					snippet = snippet[:147] + "..."
+				}
+				_ = beeep.Notify("remindme (missed): "+r.Name, snippet, "")
+			}
+		}
+	},
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		if len(args) == 0 {
@@ -142,10 +157,11 @@ var insertCmd = &cobra.Command{
 		}
 
 		if remindFlag != "" {
-			_, err = time.ParseDuration(remindFlag)
+			dur, err := time.ParseDuration(remindFlag)
 			if err != nil {
 				fmt.Println("Invalid remind duration format:", err)
 			} else {
+				notes.AddReminder(name, dur)
 				exePath, _ := os.Executable()
 				daemonCmd := exec.Command(exePath, "_daemon", "--remind", remindFlag, "--name", name)
 				daemonCmd.Start()

@@ -23,6 +23,11 @@ var daemonCmd = &cobra.Command{
 
 		time.Sleep(dur)
 
+		if !notes.RemoveReminder(noteName) {
+			// Reminder was already popped by CLI or deleted
+			return
+		}
+
 		content, err := notes.ReadNote(noteName)
 		if err != nil {
 			// Note was deleted or expired -> don't notify!
